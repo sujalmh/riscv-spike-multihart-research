@@ -79,7 +79,7 @@ processor_t(isa_str, priv_str, cfg, sim, id, halt_on_reset, log_file, sout_)
 processor_t
 + state_t                      (processor.h:79-231, member :380)
 + mmu_t per-Hart instance      (mmu.h:394-422, new'd processor.cc:66)
-+ CSR file (~100 shared_ptr)   (csr_init.cc:29-637, csrs.h:30-1105)
++ CSR file (~100 shared_ptr)   (csr_init.cc:23-641, csrs.h:30-1105)
 + vectorUnit_t VU              (vector_unit.h:87-327, processor.h:431)
 + triggers::module_t TM        (triggers.h, processor.h:432)
 + disassembler_t*              (disasm/disasm.cc, processor.cc:83)
@@ -221,7 +221,7 @@ Spec versions are as claimed by `README.md:12-86` **[V]**; behavior verified in 
 | Zifencei/Zicsr/Zicntr (empty `enables` — always-on/unmodeled) | [V] | `isa_parser.cc:102-107` |
 | X-custom + RoCC `custom0-3` (`0x0b/0x2b/0x5b/0x7b`, `rocc.h:27-30,62-65`) + `REGISTER_EXTENSION` dlopen | [V] | `extension.h:28-31`, `extensions.cc:19-46` (`find_extension`), `rocc.h/.cc`, `customext/` (`cflush.cc`, `dummy_rocc.cc`) |
 
-Caution **[V+I]**: symbols with empty `enables` (`Zkt :151`, `Zvkt :206`, `Svvptc :244`, `Ziccif :107`, `Zicbop :169`, `Ziccamoa :170`, `Ziccrse :172`, `Zve32x/…` via `implies` only, `isa_parser.cc:78-81`) impose no Hart behavior change in this version — do not claim them as supported. (`Zimop/Zcmop` are **not** in this class: they carry `EXT_ZIMOP/ZCMOP` at `:231-232`.) Note a real discrepancy: `README` claims `Zvkt` (`:76`) and `Zicbop` (`:36`) as v1.0, yet the parser gives them no enablement and (for `Zicbop`) no instruction file exists — accepted in `--isa` strings but unenforced. Enforcement is otherwise dual: decode-time overlap gating (`processor.cc:776-796`) and execute-time `require_extension(EXT_*)` (e.g. `insns/cbo_clean.h:1`); non-overlap insns are all registered (`:789-796`) and trap via `require` if ext off. New instructions: `insns/<name>.h` + `opcodes.h` + `riscv.mk.in` (`README:149-167`; `insn_list.h` rule at `riscv.mk.in:1859`; 1645 `DECLARE_INSN`s in `encoding.h`).
+Caution **[V+I]**: symbols with empty `enables` (`Zkt :151`, `Zvkt :206`, `Svvptc :244`, `Ziccif :107`, `Zicbop :169`, `Ziccamoa :170`, `Ziccrse :172`, `Zve32x/…` via `implies` only, `isa_parser.cc:78-81`) impose no Hart behavior change in this version — do not claim them as supported. (`Zimop/Zcmop` are **not** in this class: they carry `EXT_ZIMOP/ZCMOP` at `:231-232`.) Note a real discrepancy: `README` claims `Zvkt` (`:76`) and `Zicbop` (`:36`) as v1.0, yet the parser gives them no enablement and (for `Zicbop`) no dedicated file — prefetch hints are implemented via `riscv/insns/ori.h` unconditionally (`ls riscv/insns/prefetch*.h` is empty) — accepted in `--isa` strings but unenforced. Enforcement is otherwise dual: decode-time overlap gating (`processor.cc:776-796`) and execute-time `require_extension(EXT_*)` (e.g. `insns/cbo_clean.h:1`); non-overlap insns are all registered (`:789-796`) and trap via `require` if ext off. New instructions: `insns/<name>.h` + `opcodes.h` + `riscv.mk.in` (`README:149-167`; `insn_list.h` rule at `riscv.mk.in:1859`; 1646 `DECLARE_INSN`s in `encoding.h`).
 
 ---
 
