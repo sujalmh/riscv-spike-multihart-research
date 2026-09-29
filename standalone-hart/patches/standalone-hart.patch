@@ -1,0 +1,1087 @@
+diff --git a/riscv/clint.cc b/riscv/clint.cc
+index e16ebdd..0962206 100644
+--- a/riscv/clint.cc
++++ b/riscv/clint.cc
+@@ -47,7 +47,8 @@ bool clint_t::load(reg_t addr, size_t len, uint8_t* bytes)
+     }
+ 
+     const auto hart_id = (addr - MSIP_BASE) / sizeof(msip_t);
+-    const msip_t res = sim->get_harts().count(hart_id) && (sim->get_harts().at(hart_id)->state.mip->read() & MIP_MSIP);
++    const msip_t res = sim->get_harts().count(hart_id) &&
++                       sim->get_harts().at(hart_id)->msip_level();
+     read_little_endian_reg(res, addr, len, bytes);
+     return true;
+   } else if (addr >= MTIMECMP_BASE && addr < MTIME_BASE) {
+@@ -82,7 +83,7 @@ bool clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+ 
+       const auto hart_id = (addr - MSIP_BASE) / sizeof(msip_t);
+       if (sim->get_harts().count(hart_id))
+-        sim->get_harts().at(hart_id)->state.mip->backdoor_write_with_mask(MIP_MSIP, msip & 1 ? MIP_MSIP : 0);
++        sim->get_harts().at(hart_id)->msip(msip & 1);
+     }
+   } else if (addr >= MTIMECMP_BASE && addr < MTIME_BASE) {
+     const auto hart_id = (addr - MTIMECMP_BASE) / sizeof(mtimecmp_t);
+@@ -113,8 +114,11 @@ void clint_t::tick(reg_t rtc_ticks)
+   }
+ 
+   for (const auto& [hart_id, hart] : sim->get_harts()) {
+-    hart->state.time->sync(mtime);
+-    hart->state.mip->backdoor_write_with_mask(MIP_MTIP, mtime >= mtimecmp[hart_id] ? MIP_MTIP : 0);
++    hart->tick_time(mtime);
++    if (mtime >= mtimecmp[hart_id])
++      hart->raise_irq(IRQ_M_TIMER);
++    else
++      hart->clear_irq(IRQ_M_TIMER);
+   }
+ }
+ 
+diff --git a/riscv/csr_init.cc b/riscv/csr_init.cc
+index 58658ad..4de873d 100644
+--- a/riscv/csr_init.cc
++++ b/riscv/csr_init.cc
+@@ -304,7 +304,7 @@ void state_t::csr_init(processor_t* const proc, reg_t max_isa)
+   add_csr(CSR_DCSR, dcsr = std::make_shared<dcsr_csr_t>(proc, CSR_DCSR));
+ 
+   add_csr(CSR_TSELECT, tselect = std::make_shared<tselect_csr_t>(proc, CSR_TSELECT));
+-  if (proc->get_cfg().trigger_count > 0) {
++  if (proc->get_config().triggers > 0) {
+     add_csr(CSR_TDATA1, std::make_shared<tdata1_csr_t>(proc, CSR_TDATA1));
+     add_csr(CSR_TDATA2, tdata2 = std::make_shared<tdata2_csr_t>(proc, CSR_TDATA2));
+     add_csr(CSR_TDATA3, std::make_shared<tdata3_csr_t>(proc, CSR_TDATA3));
+diff --git a/riscv/debug_module.cc b/riscv/debug_module.cc
+index 4f5c221..2b8a949 100644
+--- a/riscv/debug_module.cc
++++ b/riscv/debug_module.cc
+@@ -136,7 +136,7 @@ debug_module_t::~debug_module_t()
+ void debug_module_t::reset()
+ {
+   for (const auto& [hart_id, hart] : sim->get_harts()) {
+-    hart->halt_request = hart->HR_NONE;
++    hart->request_debug_halt(hart->HR_NONE);
+   }
+ 
+   memset(&dmcontrol, 0, sizeof(dmcontrol));
+@@ -252,7 +252,7 @@ bool debug_module_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+           if (!hart_state[hart_id].halted &&
+               hart_state[hart_id].haltgroup == hart_state[id].haltgroup &&
+               hart_available(hart_id)) {
+-            hart->halt_request = hart->HR_GROUP;
++            hart->request_debug_halt(hart->HR_GROUP);
+             // TODO: What if the debugger comes and writes dmcontrol before the
+             // halt occurs?
+           }
+@@ -1136,10 +1136,10 @@ bool debug_module_t::dmi_write(unsigned address, uint32_t value)
+                 hart_state[hart_id].havereset = false;
+               }
+               if (dmcontrol.haltreq && hart_available(hart_id)) {
+-                hart->halt_request = hart->HR_REGULAR;
++                hart->request_debug_halt(hart->HR_REGULAR);
+                 D(fprintf(stderr, "halt hart %d\n", hart_id));
+               } else {
+-                hart->halt_request = hart->HR_NONE;
++                hart->request_debug_halt(hart->HR_NONE);
+               }
+               if (dmcontrol.resumereq && hart_available(hart_id)) {
+                 D(fprintf(stderr, "resume hart %d\n", hart_id));
+diff --git a/riscv/dts.h b/riscv/dts.h
+index 8852d77..414590e 100644
+--- a/riscv/dts.h
++++ b/riscv/dts.h
+@@ -4,6 +4,7 @@
+ 
+ #include "devices.h"
+ #include "processor.h"
++#include "cfg.h"
+ #include <string>
+ 
+ std::string make_dts(size_t insns_per_rtc_tick, size_t cpu_hz,
+diff --git a/riscv/execute.cc b/riscv/execute.cc
+index b7f39ea..3802c1b 100644
+--- a/riscv/execute.cc
++++ b/riscv/execute.cc
+@@ -22,30 +22,50 @@ static void commit_log_stash_privilege(processor_t* p)
+   state->last_inst_flen = p->get_flen();
+ }
+ 
+-static void commit_log_print_value(FILE *log_file, int width, const void *data)
++#include "config.h"
++#include "processor.h"
++#include "mmu.h"
++#include "disasm.h"
++#include "decode_macros.h"
++#include <cassert>
++#include <cstdarg>
++#include <string>
++
++// Commit-log sink: the printer formats into a string (identical bytes to the
++// old fprintf version) and hands it to the injected LoggerIf once per insn.
++static void log_appendf(std::string& out, const char* fmt, ...)
+ {
+-  assert(log_file);
++  char buf[256];
++  va_list ap;
++  va_start(ap, fmt);
++  int n = vsnprintf(buf, sizeof(buf), fmt, ap);
++  va_end(ap);
++  assert(n >= 0 && (size_t)n < sizeof(buf));
++  out.append(buf, n);
++}
+ 
++static void commit_log_print_value(std::string& out, int width, const void *data)
++{
+   switch (width) {
+     case 8:
+-      fprintf(log_file, "0x%02" PRIx8, *(const uint8_t *)data);
++      log_appendf(out, "0x%02" PRIx8, *(const uint8_t *)data);
+       break;
+     case 16:
+-      fprintf(log_file, "0x%04" PRIx16, *(const uint16_t *)data);
++      log_appendf(out, "0x%04" PRIx16, *(const uint16_t *)data);
+       break;
+     case 32:
+-      fprintf(log_file, "0x%08" PRIx32, *(const uint32_t *)data);
++      log_appendf(out, "0x%08" PRIx32, *(const uint32_t *)data);
+       break;
+     case 64:
+-      fprintf(log_file, "0x%016" PRIx64, *(const uint64_t *)data);
++      log_appendf(out, "0x%016" PRIx64, *(const uint64_t *)data);
+       break;
+     default:
+       if (width % 8 == 0) {
+         const uint8_t *arr = (const uint8_t *)data;
+ 
+-        fprintf(log_file, "0x");
++        log_appendf(out, "0x");
+         for (int idx = width / 8 - 1; idx >= 0; --idx) {
+-          fprintf(log_file, "%02" PRIx8, arr[idx]);
++          log_appendf(out, "%02" PRIx8, arr[idx]);
+         }
+       } else {
+         abort();
+@@ -54,14 +74,17 @@ static void commit_log_print_value(FILE *log_file, int width, const void *data)
+   }
+ }
+ 
+-static void commit_log_print_value(FILE *log_file, int width, uint64_t val)
++static void commit_log_print_value(std::string& out, int width, uint64_t val)
+ {
+-  commit_log_print_value(log_file, width, &val);
++  commit_log_print_value(out, width, &val);
+ }
+ 
+ static void commit_log_print_insn(processor_t *p, reg_t pc, insn_t insn)
+ {
+-  FILE *log_file = p->get_log_file();
++  LoggerIf* logger = p->get_logger();
++  if (!logger)
++    return;
++  std::string out;
+ 
+   auto& reg = p->get_state()->log_reg_write;
+   auto& load = p->get_state()->log_mem_read;
+@@ -71,13 +94,13 @@ static void commit_log_print_insn(processor_t *p, reg_t pc, insn_t insn)
+   int flen = p->get_state()->last_inst_flen;
+ 
+   // print core id on all lines so it is easy to grep
+-  fprintf(log_file, "core%4" PRId32 ": ", p->get_id());
++  log_appendf(out, "core%4" PRId32 ": ", p->get_id());
+ 
+-  fprintf(log_file, "%1d ", priv);
+-  commit_log_print_value(log_file, xlen, pc);
+-  fprintf(log_file, " (");
+-  commit_log_print_value(log_file, insn.length() * 8, insn.bits());
+-  fprintf(log_file, ")");
++  log_appendf(out, "%1d ", priv);
++  commit_log_print_value(out, xlen, pc);
++  log_appendf(out, " (");
++  commit_log_print_value(out, insn.length() * 8, insn.bits());
++  log_appendf(out, ")");
+   bool show_vec = false;
+ 
+   for (auto item : reg) {
+@@ -116,7 +139,7 @@ static void commit_log_print_insn(processor_t *p, reg_t pc, insn_t insn)
+     }
+ 
+     if (!show_vec && (is_vreg || is_vec)) {
+-        fprintf(log_file, " e%ld %s%ld l%ld",
++        log_appendf(out, " e%ld %s%ld l%ld",
+                 (long)p->VU.vsew,
+                 p->VU.vflmul < 1 ? "mf" : "m",
+                 p->VU.vflmul < 1 ? (long)(1 / p->VU.vflmul) : (long)p->VU.vflmul,
+@@ -126,28 +149,29 @@ static void commit_log_print_insn(processor_t *p, reg_t pc, insn_t insn)
+ 
+     if (!is_vec) {
+       if (prefix == 'c')
+-        fprintf(log_file, " c%d_%s ", rd, csr_name(rd));
++        log_appendf(out, " c%d_%s ", rd, csr_name(rd));
+       else
+-        fprintf(log_file, " %c%-2d ", prefix, rd);
++        log_appendf(out, " %c%-2d ", prefix, rd);
+       if (is_vreg)
+-        commit_log_print_value(log_file, size, &p->VU.elt<uint8_t>(rd, 0));
++        commit_log_print_value(out, size, &p->VU.elt<uint8_t>(rd, 0));
+       else
+-        commit_log_print_value(log_file, size, item.second.v);
++        commit_log_print_value(out, size, item.second.v);
+     }
+   }
+ 
+   for (auto item : load) {
+-    fprintf(log_file, " mem ");
+-    commit_log_print_value(log_file, xlen, std::get<0>(item));
++    log_appendf(out, " mem ");
++    commit_log_print_value(out, xlen, std::get<0>(item));
+   }
+ 
+   for (auto item : store) {
+-    fprintf(log_file, " mem ");
+-    commit_log_print_value(log_file, xlen, std::get<0>(item));
+-    fprintf(log_file, " ");
+-    commit_log_print_value(log_file, std::get<2>(item) << 3, std::get<1>(item));
++    log_appendf(out, " mem ");
++    commit_log_print_value(out, xlen, std::get<0>(item));
++    log_appendf(out, " ");
++    commit_log_print_value(out, std::get<2>(item) << 3, std::get<1>(item));
+   }
+-  fprintf(log_file, "\n");
++  log_appendf(out, "\n");
++  logger->write(out.data(), out.size());
+ }
+ 
+ inline void processor_t::update_histogram(reg_t pc)
+@@ -205,13 +229,16 @@ bool processor_t::slow_path() const
+ // fetch/decode/execute loop
+ void processor_t::step(size_t n)
+ {
+-  mmu_t* _mmu = mmu;
++  mmu_t* _mmu = mmu.get();
+ 
+   if (!state.debug_mode) {
+-    if (halt_request == HR_REGULAR) {
++    if (debug_if && debug_if->halted(id)) {
++      debug_if->on_enter_debug(id, DCSR_CAUSE_DEBUGINT);
+       enter_debug_mode(DCSR_CAUSE_DEBUGINT, 0);
+-    } else if (halt_request == HR_GROUP) {
+-      enter_debug_mode(DCSR_CAUSE_GROUP, 0);
++    } else if (halt_pending_ != HR_NONE) {
++      enter_debug_mode(halt_pending_ == HR_GROUP ? DCSR_CAUSE_GROUP
++                                                : DCSR_CAUSE_DEBUGINT,
++                       0);
+     } else if (halt_on_reset) {
+       halt_on_reset = false;
+       enter_debug_mode(DCSR_CAUSE_HALT, 0);
+diff --git a/riscv/insns/wfi.h b/riscv/insns/wfi.h
+index fff03f0..5fc7199 100644
+--- a/riscv/insns/wfi.h
++++ b/riscv/insns/wfi.h
+@@ -8,5 +8,5 @@ if (get_field(STATE.mstatus->read(), MSTATUS_TW)) {
+   // U-mode causes an illegal instruction exception.
+   require_privilege(PRV_S);
+ }
+-STATE.in_wfi = !STATE.debug_mode && !p->get_cfg().wfi_as_nop;
++STATE.in_wfi = !STATE.debug_mode && !p->get_config().wfiAsNop;
+ yield_hart();
+diff --git a/riscv/mmu.cc b/riscv/mmu.cc
+index 76fdf8b..8e1b05c 100644
+--- a/riscv/mmu.cc
++++ b/riscv/mmu.cc
+@@ -12,17 +12,19 @@
+ 
+ #include <cassert>
+ 
+-mmu_t::mmu_t(simif_t* sim, endianness_t endianness, processor_t* proc, reg_t cache_blocksz)
+- : sim(sim), proc(proc), blocksz(cache_blocksz),
++mmu_t::mmu_t(PhysBusIf* bus, processor_t* proc, reg_t cache_blocksz,
++             uint64_t debug_base, uint64_t debug_size, bool big_endian)
++ : bus(bus), proc(proc), blocksz(cache_blocksz),
++  debug_base(debug_base), debug_size(debug_size),
+ #ifdef RISCV_ENABLE_DUAL_ENDIAN
+-  target_big_endian(endianness == endianness_big),
++  target_big_endian(big_endian),
+ #endif
+   check_triggers_fetch(false),
+   check_triggers_load(false),
+   check_triggers_store(false)
+ {
+ #ifndef RISCV_ENABLE_DUAL_ENDIAN
+-  assert(endianness == endianness_little);
++  assert(!big_endian);
+ #endif
+   flush_tlb();
+   yield_load_reservation();
+@@ -48,6 +50,12 @@ void mmu_t::flush_tlb()
+   flush_icache();
+ }
+ 
++void mmu_t::flush_tlb_ppn(reg_t ppn)
++{
++  flush_stlb_ppn(ppn);
++  flush_itlb_ppn(ppn);
++}
++
+ [[noreturn]] void throw_access_exception(bool virt, reg_t addr, access_type type)
+ {
+   switch (type) {
+@@ -118,12 +126,11 @@ mmu_t::insn_parcel_t mmu_t::fetch_slow_path(reg_t vaddr)
+ 
+   if (!tlb_hit) {
+     paddr = translate(access_info, sizeof(insn_parcel_t));
+-    host_addr = (uintptr_t)sim->addr_to_mem(paddr);
++    host_addr = (uintptr_t)bus->fast_ptr(paddr);
+ 
+     if (proc->extension_enabled(EXT_ZICCID)) {
+-      // Maintain exclusion with all store TLBs
+-      for (auto [_, p2] : sim->get_harts())
+-        p2->mmu->flush_stlb_ppn(paddr >> PGSHIFT);
++      // Maintain exclusion with all store TLBs (machine fans out).
++      bus->tlb_shootdown(paddr >> PGSHIFT);
+ 
+       tlb_insn_reverse_tags.insert(paddr >> PGSHIFT);
+     }
+@@ -146,7 +153,7 @@ static reg_t reg_from_bytes(size_t len, const uint8_t* bytes)
+ 
+ bool mmu_t::mmio_fetch(reg_t paddr, size_t len, uint8_t* bytes)
+ {
+-  return sim->mmio_fetch(paddr, len, bytes);
++  return bus->io_read(paddr, len, bytes);
+ }
+ 
+ bool mmu_t::mmio_load(reg_t paddr, size_t len, uint8_t* bytes)
+@@ -166,9 +173,9 @@ bool mmu_t::mmio(reg_t paddr, size_t len, uint8_t* bytes, access_type type)
+ 
+   if (power_of_2 && naturally_aligned) {
+     if (type == STORE)
+-      return sim->mmio_store(paddr, len, bytes);
++      return bus->io_write(paddr, len, bytes);
+     else
+-      return sim->mmio_load(paddr, len, bytes);
++      return bus->io_read(paddr, len, bytes);
+   }
+ 
+   for (size_t i = 0; i < len; i++) {
+@@ -239,13 +246,13 @@ void mmu_t::load_slow_path_intrapage(reg_t len, uint8_t* bytes, mem_access_info_
+   bool special = access_info.flags.is_special_access() && !access_info.flags.lr;
+   if (!tlb_hit || special) {
+     paddr = translate(access_info, len);
+-    host_addr = (uintptr_t)sim->addr_to_mem(paddr);
++    host_addr = (uintptr_t)bus->fast_ptr(paddr);
+ 
+     if (!special)
+       refill_tlb(vaddr, paddr, (char*)host_addr, LOAD);
+   }
+ 
+-  if (access_info.flags.lr && !sim->reservable(paddr)) {
++  if (access_info.flags.lr && !bus->reservable(paddr)) {
+     throw trap_load_access_fault(access_info.effective_virt, access_info.transformed_vaddr, 0, 0);
+   }
+ 
+@@ -329,12 +336,11 @@ void mmu_t::store_slow_path_intrapage(reg_t len, const uint8_t* bytes, mem_acces
+   auto [tlb_hit, host_addr, paddr] = access_tlb(tlb_store, vaddr, TLB_FLAGS);
+   if (!tlb_hit || access_info.flags.is_special_access()) {
+     paddr = translate(access_info, len);
+-    host_addr = (uintptr_t)sim->addr_to_mem(paddr);
++    host_addr = (uintptr_t)bus->fast_ptr(paddr);
+ 
+     if (proc && proc->extension_enabled(EXT_ZICCID)) {
+-      // Maintain exclusion with all instruction TLBs
+-      for (auto [_, p2] : sim->get_harts())
+-        p2->mmu->flush_itlb_ppn(paddr >> PGSHIFT);
++      // Maintain exclusion with all instruction TLBs (machine fans out).
++      bus->tlb_shootdown(paddr >> PGSHIFT);
+ 
+       tlb_store_reverse_tags.insert(paddr >> PGSHIFT);
+     }
+@@ -512,7 +518,8 @@ bool mmu_t::pmp_ok(reg_t addr, reg_t len, access_type type, reg_t mode, bool hlv
+   // The debug module implementation relies on firmware (ROM) owned by spike.
+   // The Debug Module address region is hidden from normal software.
+   // A hart can access it only in debug mode.
+-  if (proc && sim && sim->is_debug_module_access(addr, len))
++  if (proc && debug_size != 0 && addr >= debug_base &&
++      addr + len <= debug_base + debug_size)
+     return proc->state.debug_mode;
+ 
+   if (!proc || proc->n_pmp == 0)
+diff --git a/riscv/mmu.h b/riscv/mmu.h
+index 1fbc0a4..3b5d4e5 100644
+--- a/riscv/mmu.h
++++ b/riscv/mmu.h
+@@ -7,12 +7,11 @@
+ #include "decode.h"
+ #include "trap.h"
+ #include "common.h"
+-#include "simif.h"
++#include "hart_if.h"
+ #include "processor.h"
+ #include "memtracer.h"
+ #include "../fesvr/byteorder.h"
+ #include "triggers.h"
+-#include "cfg.h"
+ 
+ #include <algorithm>
+ #include <cassert>
+@@ -100,7 +99,8 @@ private:
+   mem_access_info_t generate_access_info(reg_t addr, access_type type, xlate_flags_t xlate_flags);
+ 
+ public:
+-  mmu_t(simif_t* sim, endianness_t endianness, processor_t* proc, reg_t cache_blocksz);
++  mmu_t(PhysBusIf* bus, processor_t* proc, reg_t cache_blocksz,
++        uint64_t debug_base, uint64_t debug_size, bool big_endian = false);
+   ~mmu_t();
+ 
+   template<typename T>
+@@ -242,7 +242,7 @@ public:
+       /*virt*/ false, blocksz);
+ 
+     reg_t paddr = translate(access_info, 1) - (transformed_addr & (blocksz - 1));
+-    if (auto host_addr = sim->addr_to_mem(paddr)) {
++    if (auto host_addr = bus->fast_ptr(paddr)) {
+       if (tracer.interested_in_range(paddr, paddr + blocksz, STORE))
+         tracer.trace(paddr, blocksz, STORE);
+       memset(host_addr, 0, blocksz);
+@@ -259,7 +259,7 @@ public:
+       /*virt*/ false, blocksz);
+     convert_load_traps_to_store_traps({
+       const reg_t paddr = translate(access_info, 1) - (transformed_addr & (blocksz - 1));
+-      if (sim->reservable(paddr)) {
++      if (bus->reservable(paddr)) {
+         if (tracer.interested_in_range(paddr, paddr + blocksz, LOAD))
+           tracer.clean_invalidate(paddr, blocksz, clean, inval);
+       } else {
+@@ -284,7 +284,7 @@ public:
+     if (!tlb_hit)
+       paddr = translate(generate_access_info(vaddr, STORE, {}), 1);
+ 
+-    if (sim->reservable(paddr))
++    if (bus->reservable(paddr))
+       return load_reservation_address == paddr;
+ 
+     // SC to non-reservable region: report the PMM-masked effective vaddr.
+@@ -370,6 +370,8 @@ public:
+ 
+   void flush_tlb();
+   void flush_icache();
++  // Flush one ppn from both TLBs (machine TLB-shootdown fan-out target).
++  void flush_tlb_ppn(reg_t ppn);
+ 
+   void register_memtracer(memtracer_t*);
+ 
+@@ -394,11 +396,15 @@ public:
+   }
+ 
+ private:
+-  simif_t* sim;
++  PhysBusIf* bus;
+   processor_t* proc;
+   memtracer_list_t tracer;
+   reg_t load_reservation_address;
+   reg_t blocksz;
++  // Debug-module address window (was sim->is_debug_module_access). A Hart
++  // inside it may access it only in debug mode; empty range disables it.
++  uint64_t debug_base;
++  uint64_t debug_size;
+ 
+   // implement an instruction cache for simulator performance
+   icache_entry_t icache[ICACHE_ENTRIES];
+@@ -492,7 +498,7 @@ private:
+     if (!pmp_ok(pte_paddr, ptesize, LOAD, PRV_S, false))
+       throw_access_exception(virt, addr, trap_type);
+ 
+-    void* host_pte_addr = sim->addr_to_mem(pte_paddr);
++    void* host_pte_addr = bus->fast_ptr(pte_paddr);
+     target_endian<T> target_pte;
+     if (host_pte_addr) {
+       memcpy(&target_pte, host_pte_addr, ptesize);
+@@ -512,7 +518,7 @@ private:
+     if (!pmp_ok(pte_paddr, ptesize, STORE, PRV_S, false))
+       throw_access_exception(virt, addr, trap_type);
+ 
+-    void* host_pte_addr = sim->addr_to_mem(pte_paddr);
++    void* host_pte_addr = bus->fast_ptr(pte_paddr);
+     target_endian<T> target_pte = to_target((T)new_pte);
+     if (host_pte_addr) {
+       memcpy(host_pte_addr, &target_pte, ptesize);
+diff --git a/riscv/plic.cc b/riscv/plic.cc
+index 19ce38e..b9d4b60 100644
+--- a/riscv/plic.cc
++++ b/riscv/plic.cc
+@@ -128,9 +128,12 @@ uint32_t plic_t::context_best_pending(const plic_context_t *c)
+ void plic_t::context_update(const plic_context_t *c)
+ {
+   uint32_t best_id = context_best_pending(c);
+-  reg_t mask = c->mmode ? MIP_MEIP : MIP_SEIP;
++  unsigned cause = c->mmode ? IRQ_M_EXT : IRQ_S_EXT;
+ 
+-  c->proc->state.mip->backdoor_write_with_mask(mask, best_id ? mask : 0);
++  if (best_id)
++    c->proc->raise_irq(cause);
++  else
++    c->proc->clear_irq(cause);
+ }
+ 
+ uint32_t plic_t::context_claim(plic_context_t *c)
+diff --git a/riscv/processor.cc b/riscv/processor.cc
+index e3c7169..6515724 100644
+--- a/riscv/processor.cc
++++ b/riscv/processor.cc
+@@ -30,17 +30,17 @@
+ #undef STATE
+ #define STATE state
+ 
+-processor_t::processor_t(const char* isa_str, const char* priv_str,
+-                         const cfg_t *cfg,
+-                         simif_t* sim, uint32_t id, bool halt_on_reset,
+-                         FILE* log_file, std::ostream& sout_)
+-: debug(false), halt_request(HR_NONE), isa(isa_str, priv_str), cfg(cfg),
+-  sim(sim), id(id), xlen(isa.get_max_xlen()),
++processor_t::processor_t(const HartConfig& config,
++                         PhysBusIf* bus, IrqIf* irq, DebugIf* debug, LoggerIf* logger)
++: debug(false),
++  isa(config.isa.c_str(), config.priv.c_str()), config(config),
++  bus(bus), irq(irq), debug_if(debug), logger(logger),
++  id(config.hartId), xlen(isa.get_max_xlen()),
+   histogram_enabled(false), log_commits_enabled(false),
+-  log_file(log_file), sout_(sout_.rdbuf()), halt_on_reset(halt_on_reset),
++  halt_on_reset(config.haltOnReset), halt_pending_(HR_NONE),
+   check_triggers_icount(false),
+   impl_table(256, false), extension_enable_table(isa.get_extension_table()),
+-  last_pc(1), executions(1), TM(cfg->trigger_count), geilen(GEILEN)
++  last_pc(1), executions(1), TM(config.triggers), geilen(GEILEN)
+ {
+   VU.p = this;
+   TM.proc = this;
+@@ -63,12 +63,16 @@ processor_t::processor_t(const char* isa_str, const char* priv_str,
+   VU.vlenb = isa.get_vlen() / 8;
+   VU.vstart_alu = 0;
+ 
+-  mmu = new mmu_t(sim, cfg->endianness, this, cfg->cache_blocksz);
++  mmu.reset(new mmu_t(bus, this, config.cacheBlockSz,
++                      config.debugBase, config.debugSize, config.bigEndian));
+ 
+-  set_pmp_granularity(cfg->pmpgranularity);
+-  set_pmp_num(cfg->pmpregions);
++  set_pmp_granularity(config.pmpGran);
++  set_pmp_num(config.pmps);
+ 
+-  set_max_vaddr_bits(0);
++  if (config.maxVaddrBits)
++    set_max_vaddr_bits(config.maxVaddrBits);
++  else
++    set_max_vaddr_bits(0);
+   set_impl(IMPL_MMU_ASID, true);
+   set_impl(IMPL_MMU_VMID, true);
+ 
+@@ -80,7 +84,7 @@ processor_t::processor_t(const char* isa_str, const char* priv_str,
+ 
+   register_base_instructions();
+ 
+-  disassembler = new disassembler_t(&isa);
++  disassembler.reset(new disassembler_t(&isa));
+   for (auto e : isa.get_extensions())
+     register_extension(find_extension(e.c_str())());
+ }
+@@ -98,8 +102,7 @@ processor_t::~processor_t()
+       fprintf(stderr, "%0" PRIx64 " %" PRIu64 "\n", it.first, it.second);
+   }
+ 
+-  delete mmu;
+-  delete disassembler;
++  // mmu/disassembler/extensions are unique_ptr: freed automatically.
+ }
+ 
+ void state_t::reset(processor_t* const proc, reg_t max_isa)
+@@ -136,7 +139,7 @@ void processor_t::set_debug(bool value)
+ {
+   debug = value;
+ 
+-  for (auto e : custom_extensions)
++  for (auto& e : custom_extensions)
+     e.second->set_debug(value, *this);
+ }
+ 
+@@ -167,21 +170,22 @@ void processor_t::reset()
+     put_csr(CSR_PMPCFG0, PMP_R | PMP_W | PMP_X | PMP_NAPOT);
+   }
+ 
+-  for (auto e : custom_extensions) { // reset any extensions
++  for (auto& e : custom_extensions) { // reset any extensions
+     for (auto &csr: e.second->get_csrs(*this))
+       state.add_csr(csr->address, csr);
+     e.second->reset(*this);
+   }
+ 
+-  if (sim)
+-    sim->proc_reset(id);
++  // The machine observes reset itself (e.g. sim restores start_pc after
++  // calling reset()); there is no proc_reset callback anymore.
++  state.pc = config.resetVec;
+ }
+ 
+ extension_t* processor_t::get_extension()
+ {
+   switch (custom_extensions.size()) {
+     case 0: return NULL;
+-    case 1: return custom_extensions.begin()->second;
++    case 1: return custom_extensions.begin()->second.get();
+     default:
+       fprintf(stderr, "processor_t::get_extension() is ambiguous when multiple extensions\n");
+       fprintf(stderr, "are present!\n");
+@@ -194,7 +198,7 @@ extension_t* processor_t::get_extension(const char* name)
+   auto it = custom_extensions.find(name);
+   if (it == custom_extensions.end())
+     abort();
+-  return it->second;
++  return it->second.get();
+ }
+ 
+ void processor_t::set_pmp_num(reg_t n)
+@@ -394,12 +398,10 @@ void processor_t::enter_debug_mode(uint8_t cause, uint8_t extcause)
+ 
+ void processor_t::debug_output_log(std::stringstream *s)
+ {
+-  if (log_file == stderr) {
+-    std::ostream out(sout_.rdbuf());
+-    out << s->str(); // handles command line options -d -s -l
+-  } else {
+-    fputs(s->str().c_str(), log_file); // handles command line option --log
+-  }
++  // Handles command line options -d -s -l (--log) via the injected sink.
++  // Null logger = silent (the standalone default).
++  if (logger)
++    logger->write(s->str().c_str(), s->str().size());
+ }
+ 
+ void processor_t::take_trap(trap_t& t, reg_t epc)
+@@ -573,11 +575,6 @@ void processor_t::take_trigger_action(triggers::action_t action, reg_t breakpoin
+   }
+ }
+ 
+-const char* processor_t::get_symbol(uint64_t addr)
+-{
+-  return sim->get_symbol(addr);
+-}
+-
+ void processor_t::check_if_lpad_required()
+ {
+   if (unlikely(state.elp == elp_t::LP_EXPECTED)) {
+@@ -738,7 +735,7 @@ void processor_t::register_extension(extension_t *x) {
+   for (auto disasm_insn : x->get_disasms(this))
+     disassembler->add_insn(disasm_insn);
+ 
+-  if (!custom_extensions.insert(std::make_pair(x->name(), x)).second) {
++  if (!custom_extensions.insert(std::make_pair(x->name(), std::unique_ptr<extension_t>(x))).second) {
+     fprintf(stderr, "extensions must have unique names (got two named \"%s\"!)\n", x->name());
+     abort();
+   }
+@@ -811,40 +808,32 @@ void processor_t::register_base_instructions()
+   build_opcode_map();
+ }
+ 
+-bool processor_t::load(reg_t addr, size_t len, uint8_t* bytes)
++// Interrupt delivery for IrqIf backends. cause is an IRQ_* bit number.
++void processor_t::raise_irq(unsigned cause)
+ {
+-  switch (addr)
+-  {
+-    case 0:
+-      if (len <= 4) {
+-        memset(bytes, 0, len);
+-        bytes[0] = get_field(state.mip->read(), MIP_MSIP);
+-        return true;
+-      }
+-      break;
+-  }
++  state.mip->write_with_mask(reg_t(1) << cause, ~reg_t(0));
++}
+ 
+-  return false;
++void processor_t::clear_irq(unsigned cause)
++{
++  state.mip->write_with_mask(reg_t(1) << cause, 0);
+ }
+ 
+-bool processor_t::store(reg_t addr, size_t len, const uint8_t* bytes)
++void processor_t::tick_time(uint64_t mtime)
+ {
+-  switch (addr)
+-  {
+-    case 0:
+-      if (len <= 4) {
+-        state.mip->write_with_mask(MIP_MSIP, bytes[0] << IRQ_M_SOFT);
+-        return true;
+-      }
+-      break;
+-  }
++  state.time->sync(mtime);
++}
+ 
+-  return false;
++// MSIP slave interface (replaces processor-as-bus-device). The machine maps
++// its own MSIP MMIO onto these; semantics match the old load/store at addr 0.
++void processor_t::msip(bool level)
++{
++  state.mip->write_with_mask(MIP_MSIP, level ? MIP_MSIP : 0);
+ }
+ 
+-reg_t processor_t::size()
++bool processor_t::msip_level() const
+ {
+-  return PGSIZE;
++  return get_field(state.mip->read(), MIP_MSIP) != 0;
+ }
+ 
+ void processor_t::trigger_updated(const std::vector<triggers::trigger_t *> &triggers)
+diff --git a/riscv/processor.h b/riscv/processor.h
+index aae2ed8..6eb8629 100644
+--- a/riscv/processor.h
++++ b/riscv/processor.h
+@@ -4,18 +4,18 @@
+ 
+ #include "decode.h"
+ #include "trap.h"
+-#include "abstract_device.h"
++#include "hart_if.h"
+ #include <string>
+ #include <vector>
+ #include <unordered_map>
+ #include <map>
++#include <memory>
+ #include <cassert>
+ #include "debug_rom_defines.h"
+ #include "entropy_source.h"
+ #include "csrs.h"
+ #include "isa_parser.h"
+ #include "triggers.h"
+-#include "../fesvr/memif.h"
+ #include "vector_unit.h"
+ #include "imsic.h"
+ 
+@@ -230,18 +230,19 @@ struct state_t
+   void csr_init(processor_t* const proc, reg_t max_isa);
+ };
+ 
+-// this class represents one processor in a RISC-V machine.
+-class processor_t : public abstract_device_t
++// this class represents one processor in a RISC-V machine. It is a
++// standalone Hart: it owns its isa/state/mmu/CSRs and talks to the machine
++// only through HartConfig + PhysBusIf/IrqIf/DebugIf/LoggerIf. It is not a
++// bus device and knows nothing about sim_t, cfg_t, or the debug module.
++class processor_t
+ {
+ public:
+-  processor_t(const char* isa_str, const char* priv_str,
+-              const cfg_t* cfg,
+-              simif_t* sim, uint32_t id, bool halt_on_reset,
+-              FILE *log_file, std::ostream& sout_); // because of command line option --log and -s we need both
+-  ~processor_t() override;
++  processor_t(const HartConfig& config,
++              PhysBusIf* bus, IrqIf* irq, DebugIf* debug, LoggerIf* logger);
++  ~processor_t();
+ 
+   const isa_parser_t &get_isa() const & { return isa; }
+-  const cfg_t &get_cfg() const & { return *cfg; }
++  const HartConfig &get_config() const & { return config; }
+ 
+   void set_debug(bool value);
+   void set_histogram(bool value);
+@@ -254,7 +255,7 @@ public:
+   reg_t get_csr(int which, insn_t insn, bool write, bool peek = 0);
+   reg_t get_csr(int which) { return get_csr(which, insn_t(0), false, true); }
+   reg_t get_csr_for_write(int which);
+-  mmu_t* get_mmu() { return mmu; }
++  mmu_t* get_mmu() { return mmu.get(); }
+   state_t* get_state() { return &state; }
+   unsigned get_xlen() const { return xlen; }
+   unsigned paddr_bits() { return isa.get_max_xlen() == 64 ? 56 : 34; }
+@@ -325,9 +326,9 @@ public:
+   void set_privilege(reg_t, bool);
+   const char* get_privilege_string() const;
+   void update_histogram(reg_t pc);
+-  const disassembler_t* get_disassembler() { return disassembler; }
++  const disassembler_t* get_disassembler() { return disassembler.get(); }
+ 
+-  FILE *get_log_file() { return log_file; }
++  LoggerIf* get_logger() { return logger; }
+ 
+   void register_base_insn(insn_desc_t insn) {
+     register_insn(insn, instructions);
+@@ -338,21 +339,30 @@ public:
+   void register_extension(extension_t*);
+   void build_opcode_map();
+ 
+-  // MMIO slave interface
+-  bool load(reg_t addr, size_t len, uint8_t* bytes) override;
+-  bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
+-  reg_t size() override;
++  // Interrupt delivery for IrqIf backends (replaces the clint/plic friend
++  // backdoor for new machine code; the legacy backdoor keeps working via the
++  // public state). cause is an IRQ_* bit number (see encoding.h).
++  void raise_irq(unsigned cause);
++  void clear_irq(unsigned cause);
++  void tick_time(uint64_t mtime);
++  // MSIP slave interface (replaces processor-as-bus-device). The machine maps
++  // its own MSIP MMIO onto these.
++  void msip(bool level);
++  bool msip_level() const;
+ 
+   // When true, display disassembly of each instruction that's executed.
+   bool debug;
+   // When true, take the slow simulation path.
+   bool slow_path() const;
+   bool halted() const { return state.debug_mode; }
+-  enum {
++  enum HaltKind {
+     HR_NONE,    /* Halt request is inactive. */
+     HR_REGULAR, /* Regular halt request/debug interrupt. */
+     HR_GROUP    /* Halt requested due to halt group. */
+-  } halt_request;
++  };
++  // Machine-side halt signalling (replaces direct halt_request writes, e.g.
++  // from the legacy debug module backend). Consumed at step() entry.
++  void request_debug_halt(HaltKind kind) { halt_pending_ = kind; }
+ 
+   void trigger_updated(const std::vector<triggers::trigger_t *> &triggers);
+ 
+@@ -360,7 +370,10 @@ public:
+   void set_pmp_granularity(reg_t pmp_granularity);
+   void set_spmp_addr_entry();
+ 
+-  const char* get_symbol(uint64_t addr);
++  // Symbol lookup is machine-dependent (ELF/sim symbols). The standalone
++  // Hart disassembles without symbols; a SymbolIf hook can be added if a
++  // machine wants annotated disassembly.
++  const char* get_symbol(uint64_t /*addr*/) { return nullptr; }
+ 
+   void clear_waiting_for_interrupt() { state.in_wfi = false; };
+   bool is_waiting_for_interrupt() const { return state.in_wfi; };
+@@ -372,21 +385,23 @@ public:
+ 
+ private:
+   const isa_parser_t isa;
+-  const cfg_t * const cfg;
+-
+-  simif_t* sim;
+-  mmu_t* mmu; // main memory is always accessed via the mmu
+-  std::unordered_map<std::string, extension_t*> custom_extensions;
+-  disassembler_t* disassembler;
++  const HartConfig config;
++
++  PhysBusIf* bus;    // borrowed: outlives the Hart (owned by the machine)
++  IrqIf* irq;        // borrowed, may be nullptr (no interrupt controller)
++  DebugIf* debug_if; // borrowed, may be nullptr (no debugger attached)
++  LoggerIf* logger;  // borrowed, may be nullptr (silent)
++  std::unique_ptr<mmu_t> mmu; // main memory is always accessed via the mmu
++  std::unordered_map<std::string, std::unique_ptr<extension_t>> custom_extensions;
++  std::unique_ptr<disassembler_t> disassembler;
+   state_t state;
+   uint32_t id;
+   unsigned xlen;
+   unsigned max_vaddr_bits;
+   bool histogram_enabled;
+   bool log_commits_enabled;
+-  FILE *log_file;
+-  std::ostream sout_; // needed for socket command interface -s, also used for -d and -l, but not for --log
+   bool halt_on_reset;
++  HaltKind halt_pending_;
+   bool check_triggers_icount;
+   std::vector<bool> impl_table;
+ 
+@@ -412,8 +427,6 @@ private:
+   void debug_output_log(std::stringstream *s); // either output to interactive user or write to log file
+ 
+   friend class mmu_t;
+-  friend class clint_t;
+-  friend class plic_t;
+   friend class extension_t;
+ 
+   void parse_priv_string(const char*);
+diff --git a/riscv/sim.cc b/riscv/sim.cc
+index 7b72dfc..9510571 100644
+--- a/riscv/sim.cc
++++ b/riscv/sim.cc
+@@ -34,6 +34,28 @@ static void handle_signal(int sig)
+ 
+ const size_t sim_t::INTERLEAVE;
+ 
++// Build a HartConfig from the machine cfg (stock defaults preserved: ROM
++// boot at DEFAULT_RSTVEC, cfg PMP/trigger/cache values, debug-module window).
++static HartConfig make_hart_config(const cfg_t* cfg, const char* isa,
++                                   size_t hartid, bool halted)
++{
++  HartConfig hc;
++  hc.isa = isa;
++  hc.priv = cfg->priv;
++  hc.hartId = (unsigned)hartid;
++  hc.resetVec = DEFAULT_RSTVEC;
++  hc.pmps = (unsigned)cfg->pmpregions;
++  hc.pmpGran = (unsigned)cfg->pmpgranularity;
++  hc.triggers = (unsigned)cfg->trigger_count;
++  hc.cacheBlockSz = (unsigned)cfg->cache_blocksz;
++  hc.haltOnReset = halted;
++  hc.bigEndian = cfg->endianness == endianness_big;
++  hc.wfiAsNop = cfg->wfi_as_nop;
++  hc.debugBase = DEBUG_START;
++  hc.debugSize = DEBUG_SIZE;
++  return hc;
++}
++
+ extern device_factory_t* clint_factory;
+ extern device_factory_t* plic_factory;
+ extern device_factory_t* aplic_m_factory;
+@@ -73,6 +95,16 @@ sim_t::sim_t(const cfg_t *cfg, bool halted,
+ 
+   sout_.rdbuf(std::cerr.rdbuf()); // debug output goes to stderr by default
+ 
++  // Hart logger mirrors the old log_file/sout_ routing: explicit --log file
++  // goes to the file, otherwise the sout_ stream (keeps -s/-l redirection).
++  if (log_file.get() == stderr) {
++    stream_logger.reset(new StreamLoggerIf(&sout_));
++    proc_logger = stream_logger.get();
++  } else if (log_file.get() != nullptr) {
++    file_logger.reset(new FileLoggerIf(log_file.get()));
++    proc_logger = file_logger.get();
++  }
++
+   bus.add_device(DEBUG_START, &debug_module);
+ 
+   socketif = NULL;
+@@ -100,15 +132,18 @@ sim_t::sim_t(const cfg_t *cfg, bool halted,
+   }
+ #endif
+ 
+-  debug_mmu = new mmu_t(this, cfg->endianness, NULL, cfg->cache_blocksz);
++  debug_mmu = new mmu_t(this, NULL, cfg->cache_blocksz,
++                        DEBUG_START, DEBUG_SIZE,
++                        cfg->endianness == endianness_big);
+ 
+   // When running without using a dtb, skip the fdt-based configuration steps
+   if (!dtb_enabled) {
+     for (size_t i = 0; i < cfg->nprocs(); i++) {
+-      procs.push_back(new processor_t(cfg->isa, cfg->priv,
+-                                      cfg, this, cfg->hartids[i], halted,
+-                                      log_file.get(), sout_));
++      procs.push_back(new processor_t(make_hart_config(cfg, cfg->isa, cfg->hartids[i], halted),
++                                      this, nullptr, nullptr, proc_logger));
+       harts[cfg->hartids[i]] = procs[i];
++      // Was: processor_t::reset -> sim->proc_reset -> debug_module.proc_reset.
++      debug_module.proc_reset((unsigned)cfg->hartids[i]);
+     }
+     for (auto& x : mems) {
+       bus.add_device(x.first, x.second);
+@@ -211,9 +246,8 @@ sim_t::sim_t(const cfg_t *cfg, bool halted,
+       exit(1);
+     }
+ 
+-    procs.push_back(new processor_t(isa_str, cfg->priv,
+-                                    cfg, this, hartid, halted,
+-                                    log_file.get(), sout_));
++    procs.push_back(new processor_t(make_hart_config(cfg, isa_str, hartid, halted),
++                                    this, nullptr, nullptr, proc_logger));
+     harts[hartid] = procs[cpu_idx];
+ 
+     // handle pmp
+@@ -251,6 +285,8 @@ sim_t::sim_t(const cfg_t *cfg, bool halted,
+     }
+ 
+     procs[cpu_idx]->reset();
++    // Was: processor_t::reset -> sim->proc_reset -> debug_module.proc_reset.
++    debug_module.proc_reset(hartid);
+ 
+     cpu_idx++;
+   }
+@@ -569,3 +605,27 @@ void sim_t::proc_reset(unsigned id)
+     }
+   }
+ }
++
++// PhysBusIf for owned Harts: thin forwards onto the simif_t memory path.
++// The Ziccid TLB-shootdown fan-out lives here (machine policy), replacing
++// the old per-mmu sim->get_harts() loops.
++bool sim_t::io_read(uint64_t paddr, size_t len, uint8_t* out)
++{
++  return mmio_load(reg_t(paddr), len, out);
++}
++
++bool sim_t::io_write(uint64_t paddr, size_t len, const uint8_t* in)
++{
++  return mmio_store(reg_t(paddr), len, in);
++}
++
++bool sim_t::reservable(uint64_t paddr)
++{
++  return addr_to_mem(reg_t(paddr)) != nullptr;
++}
++
++void sim_t::tlb_shootdown(uint64_t ppn)
++{
++  for (const auto& [_, hart] : harts)
++    hart->get_mmu()->flush_tlb_ppn(ppn);
++}
+diff --git a/riscv/sim.h b/riscv/sim.h
+index 590a4c1..16e4278 100644
+--- a/riscv/sim.h
++++ b/riscv/sim.h
+@@ -10,6 +10,7 @@
+ #include "log_file.h"
+ #include "processor.h"
+ #include "simif.h"
++#include "hart_if.h"
+ 
+ #include <fesvr/htif.h>
+ #include <vector>
+@@ -27,7 +28,9 @@ class socketif_t;
+ using device_factory_sargs_t = std::pair<const device_factory_t*, std::vector<std::string>>;
+ 
+ // this class encapsulates the processors and memory in a RISC-V machine.
+-class sim_t : public htif_t, public simif_t
++// It implements PhysBusIf for the Harts it owns (the Ziccid TLB-shootdown
++// fan-out moved here from the mmu, where it belongs: machine policy).
++class sim_t : public htif_t, public simif_t, public PhysBusIf
+ {
+ public:
+   sim_t(const cfg_t *cfg, bool halted,
+@@ -59,7 +62,13 @@ public:
+   }
+   const char* get_dts();
+   processor_t* get_core(size_t i) { return procs.at(i); }
+-  abstract_interrupt_controller_t* get_intctrl() const {
++
++  // PhysBusIf for owned Harts (forwards to the simif_t memory path).
++  char* fast_ptr(uint64_t paddr) override { return addr_to_mem(paddr); }
++  bool io_read(uint64_t paddr, size_t len, uint8_t* out) override;
++  bool io_write(uint64_t paddr, size_t len, const uint8_t* in) override;
++  bool reservable(uint64_t paddr) override;
++  void tlb_shootdown(uint64_t ppn) override;  abstract_interrupt_controller_t* get_intctrl() const {
+     if (aplic_s)
+       return aplic_s.get();
+     assert(plic.get());
+@@ -96,6 +105,11 @@ private:
+   std::shared_ptr<plic_t> plic;
+   bus_t bus;
+   log_file_t log_file;
++  // Logger handed to owned Harts: the log file when --log is given,
++  // otherwise the sout_ stream (preserves -s/-l socket redirection).
++  std::unique_ptr<FileLoggerIf> file_logger;
++  std::unique_ptr<StreamLoggerIf> stream_logger;
++  LoggerIf* proc_logger = nullptr;
+ 
+   FILE *cmd_file; // pointer to debug command input file
+ 
+diff --git a/spike_main/spike-log-parser.cc b/spike_main/spike-log-parser.cc
+index 21166ad..7942283 100644
+--- a/spike_main/spike-log-parser.cc
++++ b/spike_main/spike-log-parser.cc
+@@ -28,10 +28,11 @@ int main(int UNUSED argc, char** argv)
+   parser.option(0, "isa", 1, [&](const char* s){isa_string = s;});
+   parser.parse(argv);
+ 
+-  cfg_t cfg;
+-
+   isa_parser_t isa(isa_string, DEFAULT_PRIV);
+-  processor_t p(isa_string, DEFAULT_PRIV, &cfg, 0, 0, false, nullptr, cerr);
++  HartConfig config;
++  config.isa = isa_string;
++  config.priv = DEFAULT_PRIV;
++  processor_t p(config, nullptr, nullptr, nullptr, nullptr);
+   if (extension) {
+     p.register_extension(extension());
+   }

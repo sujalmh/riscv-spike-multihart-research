@@ -4,7 +4,7 @@
 > **Why this repo:** the request was "independent CPU hart implementation" after the Spike audit, clarified as "full risc v cpu hart". This is the best-fit *full, independent, self-contained hart*: pipelined RV32IM RTL hart + its own C++ golden ISS + two complete machine tops (TCM + cached AXI), U/S/M + basic MMU, single-hart, no Spike/QEMU dependency.
 > **Method:** source-level audit of all of `core/riscv/*.v` (~6k lines), `isa_sim/*` (~4k lines), `top_tcm_axi/src_v/*`, `top_cache_axi/src_v/*`, `README.md`, `isa_sim/README.md`. Same evidence discipline as the Spike docs.
 > **Evidence notation:** **[V]** verified in this clone (`file:line`) · **[S]** RISC-V spec fact · **[I]** interpretation/inference.
-> **Companion:** `spike-hart-architecture-overview.md` (Spike `1.1.1-dev @1e05dda`, RV64-centric functional model). §14 contrasts the two harts directly.
+> **Companion:** `../spike/spike-hart-architecture-overview.md` (Spike `1.1.1-dev @1e05dda`, RV64-centric functional model). §14 contrasts the two harts directly.
 
 ---
 
