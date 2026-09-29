@@ -1,0 +1,7 @@
+# Build trees & downloaded sources (recreated via scripts; see lab log STEPs 2-3, 9)
+third_party/
+# Compiled lab binaries and local build logs (recreated via `cd lab && make all`)
+lab/build/
+# macOS / editor noise
+.DS_Store
+*.swp
