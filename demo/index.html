@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4 Independent RISC-V Harts — Live Demo</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 860px; margin: 2em auto;
+         padding: 0 1em; color: #1a1a1a; }
+  h1 { font-size: 1.5em; }
+  h2 { font-size: 1.15em; margin-top: 1.8em; border-bottom: 1px solid #ddd;
+       padding-bottom: 0.25em; }
+  p, li { font-size: 0.95em; line-height: 1.5; }
+  pre { background: #111; color: #d6ffd6; padding: 1em;
+        overflow-x: auto; border-radius: 6px; font-size: 0.85em; }
+  code { background: #f0f0f0; padding: 0 0.3em; border-radius: 3px; }
+  pre code { background: none; padding: 0; }
+  .pass { color: #7dff7d; font-weight: bold; }
+  .hart0 { color: #7dd3ff; } .hart1 { color: #ffd67d; }
+  .hart2 { color: #d69bff; } .hart3 { color: #ff9b9b; }
+</style>
+</head>
+<body>
+<h1>4 Independent RISC-V Harts — Standalone Hart Demo</h1>
+<p>Four <code>processor_t</code> harts constructed <strong>outside <code>sim_t</code></strong>
+(HartConfig + MinimalBus, no CLINT/PLIC/DTB/HTIF), each running its own C workload.
+Recorded output from <code>demo/run-demo.sh</code> — every run ends <span class="pass">PASS</span>.</p>
+
+<h2>Run it live</h2>
+<pre><code>./demo/run-demo.sh</code></pre>
+<p>Builds <code>standalone-hart/build/driver</code> and runs all three demos below.</p>
+
+<h2>Demo 1 — 4 harts, 4 different workloads</h2>
+<p>Each hart branches on <code>mhartid</code> into its own function with its own stack,
+publishes to its own DRAM slot. Hart 0 collects and reports.</p>
+<pre><code><span class="hart0">hart0: sum 1..100 = 5050 (expect 5050)</span>
+<span class="hart1">hart1: 10! = 3628800 (expect 3628800)</span>
+<span class="hart2">hart2: fib(20) = 6765 (expect 6765)</span>
+<span class="hart3">hart3: primes&lt;=50 = 15 (expect 15)</span>
+<span class="pass">PASS: all 4 independent harts completed</span>
+0x00000000000013ba 0x0000000000375f00 0x0000000000001a6d 0x000000000000000f</code></pre>
+
+<h2>Demo 2 — every hart says hello, in order</h2>
+<p>Harts take turns via a shared <code>turn</code> flag; hart 3 signals pass.</p>
+<pre><code><span class="hart0">hello from hart 0 of 4 (independent hart running C)</span>
+<span class="hart1">hello from hart 1 of 4 (independent hart running C)</span>
+<span class="hart2">hello from hart 2 of 4 (independent hart running C)</span>
+<span class="hart3">hello from hart 3 of 4 (independent hart running C)</span>
+<span class="pass">all harts said hello: PASS</span></code></pre>
+
+<h2>Demo 3 — parallel FP matmul (DGEMM N=64, 16 rows/hart)</h2>
+<p>Barrier-synchronised, per-hart <code>cycle</code> CSR timing. Spike counts retired
+instructions, so speedup measures work distribution, not silicon timing.</p>
+<pre><code>DGEMM N=64 double, FLOP=524288
+single-hart : cycles=1876637 checksum=-281444352.000
+<span class="hart0">hart0 rows 0-15: cycles=469180</span>
+<span class="hart1">hart1 rows 16-31: cycles=469180</span>
+<span class="hart2">hart2 rows 32-47: cycles=469180</span>
+<span class="hart3">hart3 rows 48-63: cycles=469180</span>
+parallel  : worst-hart cycles=469180 checksum=-281444352.000
+speedup (single/worst) = 3.999
+FLOP per cycle (parallel) = 1.117
+<span class="pass">PASS: checksums match, 4-hart FP matmul OK</span></code></pre>
+
+<h2>Demo 4 — hart 0 processes the results and displays them</h2>
+<p>Each hart sums its own 100-element slice of <code>A[i] = i+1</code>.
+Hart 0 gathers the partials, <strong>processes</strong> them (total + largest
+contributor), checks, and displays the final answer.</p>
+<pre><code><span class="hart0">hart0 partial = 5050</span>
+<span class="hart1">hart1 partial = 15050</span>
+<span class="hart2">hart2 partial = 25050</span>
+<span class="hart3">hart3 partial = 35050</span>
+hart0 processed total = 80200 (expect 80200)
+hart0 processed max = hart3 with 35050 (expect hart3 with 35050)
+<span class="pass">PASS: hart0 processed and displayed all results</span></code></pre>
+
+<h2>Why this proves independence</h2>
+<ul>
+  <li>Private PC / registers / stack per hart (<code>sp = 0x80020000 + hid*4K</code>).</li>
+  <li>Shared DRAM limited to single-writer mailbox slots + fences — no locks.</li>
+  <li>Negative control: <code>--harts=1</code> on demo 1 hangs (hart 0 waits for
+      harts that never arrive).</li>
+  <li>Machine behind the harts is only <code>MinimalBus</code> (flat DRAM + UART
+      byte port) — the full Spike machine is gone.</li>
+</ul>
+</body>
+</html>

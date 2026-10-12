@@ -4,7 +4,7 @@
 #   make clean
 #
 # Lab ELFs: cd ../4-hart-implementation/lab && make ARCH=rv64imac
-#   ARCH_FP=rv64imafdc bare hello matmul   (needs riscv gcc on PATH)
+#   ARCH_FP=rv64imafdc bare hello matmul reduce   (needs riscv gcc on PATH)
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 SPIKE := $(ROOT)/third_party/riscv-isa-sim
 SBLD := $(SPIKE)/build
@@ -13,7 +13,7 @@ LAB := $(ROOT)/4-hart-implementation/lab
 
 CXX := g++
 CXXFLAGS := -std=gnu++20 -O2 -Wall -Wextra -I. \
-  -I$(SPIKE)/riscv -I$(SPIKE)/fesvr -I$(SPIKE)/softfloat -I$(SPIKE)/fdt -I$(SBLD)
+  -I$(SPIKE)/riscv -I$(SPIKE)/softfloat -I$(SPIKE)/fdt -I$(SBLD)
 LDFLAGS := -L$(BOOSTLIB) -Wl,-rpath,$(BOOSTLIB)
 LDLIBS := $(SBLD)/libriscv.a $(SBLD)/libdisasm.a $(SBLD)/libsoftfloat.a \
   $(SBLD)/libfesvr.a $(SBLD)/libfdt.a -lpthread -lboost_system -lboost_regex
@@ -37,7 +37,8 @@ check: $(BUILD)/driver
 	./$(BUILD)/driver $(LAB)/build/02-four-harts-independent | tee $(BUILD)/out02.txt | grep -q "PASS: all 4 independent harts completed"
 	./$(BUILD)/driver $(LAB)/build/03-hello-each-hart | tee $(BUILD)/out03.txt | grep -q "all harts said hello: PASS"
 	./$(BUILD)/driver $(LAB)/build/04-matmul-fp | tee $(BUILD)/out04.txt | grep -q "PASS: checksums match"
-	@echo "CHECK PASS: 02 + 03 + 04"
+	./$(BUILD)/driver $(LAB)/build/05-reduce-display | tee $(BUILD)/out05.txt | grep -q "PASS: hart0 processed and displayed all results"
+	@echo "CHECK PASS: 02 + 03 + 04 + 05"
 
 clean:
 	rm -rf $(BUILD)
