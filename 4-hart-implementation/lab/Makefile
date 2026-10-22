@@ -18,11 +18,13 @@ CFLAGS_BARE := -march=$(ARCH) -mabi=$(ABI) -O2 -Wall -Wextra -nostdlib -static -
 
 BUILD := build
 
-all: pk bare hello matmul reduce
+all: pk bare hello matmul reduce usermode
 
 pk: $(BUILD)/01-hello-single
 
 bare: $(BUILD)/02-four-harts-independent
+
+usermode: $(BUILD)/05-four-harts-user-mode
 
 hello: $(BUILD)/03-hello-each-hart
 
@@ -54,6 +56,11 @@ $(BUILD)/05-reduce-display: 05-reduce-display.c link.ld
 	@echo "built $@ with $(CC)"
 
 $(BUILD)/03-hello-each-hart: 03-hello-each-hart.c link.ld
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS_BARE) -T link.ld -o $@ $<
+	@echo "built $@ with $(CC)"
+
+$(BUILD)/05-four-harts-user-mode: 05-four-harts-user-mode.c link.ld
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS_BARE) -T link.ld -o $@ $<
 	@echo "built $@ with $(CC)"
