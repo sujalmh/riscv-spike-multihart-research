@@ -1,58 +1,52 @@
-# RISC-V Hart Work
+# 4 Harts, One Machine — RISC-V Multiprocessing on Spike
 
-Two top-level folders: runnable 4-hart implementation, and Hart research notes.
+Four RISC-V harts, one shared machine: private PCs, registers, and stacks per
+hart; shared DRAM, bus, UART, and exit signal. Seven experiments run on stock
+`spike -p4` — hosted baseline, independent workloads, ordered output, parallel
+FP matmul, user-mode execution with machine-mode services, and parallel
+**MD5** + **SHA-256** hashing.
 
-```text
-.
-├── 4-hart-implementation/      # Runnable Spike 4-hart work
-│   ├── lab/                    # 4x C sources + Makefile + link.ld (build/ output is git-ignored)
-│   ├── scripts/                # build-spike.sh, build-pk.sh
-│   ├── spike-4-hart-lab-log.md
-│   ├── spike-4-hart-results.md (+.pdf)
-│
-├── hart-research/              # Hart research notes (md + pdf together per subfolder)
-│   ├── spike/                  # Spike Hart analysis
-│   └── ultraembedded/          # ultraembedded/riscv RV32IM audit
+## Run it
+
+```sh
+export PATH="$HOME/riscv/bin:$HOME/riscv/riscv64-unknown-elf/bin:$PATH"
+cd lab && make all && ./demo.sh        # 8 runs, all must end in PASS
 ```
 
-## 4-hart-implementation/
+| Exp | Program | Harts | What happens |
+|-----|---------|-------|--------------|
+| 1 / 1b | `01-hello-single` | 1, then 4 under `pk` | `printf` sanity; pk runs hart 0 only, harts 1–3 park |
+| 2 | `02-four-harts-independent` | 4 bare metal | sum / factorial / fib / primes, hart 0 collects, `PASS` |
+| 3 | `03-hello-each-hart` | 4 bare metal | ordered hellos via `turn` flag, `PASS` |
+| 4 | `04-matmul-fp` | 4 bare metal + FP | N=64 DGEMM, 16 rows/hart, speedup ~4.0, checksums match |
+| 5 | `05-four-harts-user-mode` | 4, U-mode + M-mode | PMP drop to U-mode, ecall services, illegal-CSR trap proves privilege |
+| 6 | `06-md5-parallel` | 4 bare metal | MD5 vector check + 16 KiB reference, 4 KiB hashed per hart, re-hash verified |
+| 7 | `07-sha256-parallel` | 4 bare metal | same structure in SHA-256, digests cross-checked vs `hashlib` |
 
-Bare-metal + pk programs run on Spike with `-p4`. Build with `cd 4-hart-implementation/lab && make all`
-(binaries go to `4-hart-implementation/lab/build/`).
+Details + measured outputs: [`docs/results.md`](docs/results.md).
+Full write-up: [`docs/4-hart-lab.md`](docs/4-hart-lab.md) (brief: [`docs/4-hart-lab-brief.md`](docs/4-hart-lab-brief.md)).
 
-| File | What it is |
-|---|---|
-| `lab/01-hello-single.c` | Single-hart sanity test under pk |
-| `lab/02-four-harts-independent.c` | Bare-metal, mhartid dispatch, private stacks, per-slot DRAM results |
-| `lab/03-hello-each-hart.c` | Bare-metal, ordered UART via `turn` flag |
-| `lab/04-matmul-fp.c` | Bare-metal parallel DGEMM N=64, `cycle` CSR timing |
-| `lab/Makefile`, `lab/link.ld` | Toolchain-detect build, DRAM `0x80000000` + HTIF `.tohost` |
-| `scripts/build-spike.sh`, `scripts/build-pk.sh` | Reproducible Spike / riscv-pk builds |
-| `spike-4-hart-lab-log.md` | Verbatim step-by-step log |
-| `spike-4-hart-results.md` (+`.pdf`) | Implementation + results summary |
+## Layout
 
-Note: Spike is functionally accurate, not cycle-accurate — `mcycle` ≈ retired-instruction count.
+```text
+lab/                  # THE HIGHLIGHT: 7 C programs + Makefile + link.ld + demo.sh
+scripts/              # reproducible Spike / riscv-pk builds
+docs/                 # lab write-up, results, verbatim lab log
+demo/                 # standalone-driver demo page + runner
+research/             # the survey before: Spike Hart analysis, ultraembedded audit
+standalone-hart/      # follow-up track: harts running outside sim_t
+```
 
-## hart-research/spike/
+- `research/` is background reading — start with
+  `research/spike/spike-hart-architecture-overview.md`.
+- `standalone-hart/` replays the lab ELFs through a driver that owns the
+  harts directly (see its README + `HANDOFF-standalone-hart.md`).
 
-Spike (`riscv-isa-sim @ 1e05dda`, v1.1.1-dev) Hart analysis. Each `.md` sits next to its `.pdf`.
+## Notes
 
-| File | What it is |
-|---|---|
-| `spike-hart-architecture-overview.md` (+`.pdf`) | Technical overview — start here |
-| `spike-hart-architecture-textbook.md` (+`.pdf`) | Long-form Hart vs machine account |
-| `spike-hart-architecture-and-standalone-plan.md` (+`.pdf`) | Findings + standalone Hart plan |
-| `spike-hart-diagrams.md` (+`.pdf`) | Mermaid diagrams (renders in GitHub/VSCode) |
-| `spike-hart-architecture.pptx` | Slide deck |
-| `whiteboard.md` | Pre-report scratch notes |
-
-Verdict: `processor_t` is the center of a Hart complex, not the boundary. True Hart = `processor_t` + `state_t` + per-hart `mmu_t` + vector/triggers/CSRs + disassembler + extensions. Narrow waist = `simif_t`.
-
-## hart-research/ultraembedded/
-
-Audit of `ultraembedded/riscv` V1.0.1 as a self-contained RV32IM Hart reference.
-
-| File | What it is |
-|---|---|
-| `independent-hart-audit-ultraembedded-riscv.md` | Full audit; §14 contrasts with Spike |
-| `independent-hart-diagrams.md` (+`.pdf`) | Mermaid diagrams |
+- Spike is functionally exact, not cycle-accurate: `mcycle`/`cycle` counts
+  retired instructions, so speedups measure work distribution, not silicon.
+- Hash/matmul programs read the `cycle` CSR — keep Zicntr in the ISA
+  (default Spike ISA has it; a custom `--isa` without it traps — see Exp 4).
+- `pk` is single-hart by design; all-hart execution needs bare metal with its
+  own UART/`tohost` plumbing (provided in `lab/`).

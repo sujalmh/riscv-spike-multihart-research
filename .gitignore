@@ -1,7 +1,7 @@
 # Build trees & downloaded sources (recreated via scripts; see lab log STEPs 2-3, 9)
 third_party/
-# Compiled lab binaries and local build logs (recreated via `cd 4-hart-implementation/lab && make all`)
-4-hart-implementation/lab/build/
+# Compiled lab binaries and local build logs (recreated via `cd lab && make all`)
+lab/build/
 # Standalone-hart driver build + captured outputs (recreated via `cd standalone-hart && make check`)
 standalone-hart/build/
 # macOS / editor noise

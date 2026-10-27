@@ -28,7 +28,7 @@ Recorded output from <code>demo/run-demo.sh</code> — every run ends <span clas
 
 <h2>Run it live</h2>
 <pre><code>./demo/run-demo.sh</code></pre>
-<p>Builds <code>standalone-hart/build/driver</code> and runs all three demos below.</p>
+<p>Builds <code>standalone-hart/build/driver</code> and runs all six demos below.</p>
 
 <h2>Demo 1 — 4 harts, 4 different workloads</h2>
 <p>Each hart branches on <code>mhartid</code> into its own function with its own stack,
@@ -73,6 +73,35 @@ contributor), checks, and displays the final answer.</p>
 hart0 processed total = 80200 (expect 80200)
 hart0 processed max = hart3 with 35050 (expect hart3 with 35050)
 <span class="pass">PASS: hart0 processed and displayed all results</span></code></pre>
+
+<h2>Demo 5 — parallel MD5 (16 KiB, 4 KiB/hart)</h2>
+<p>Each hart hashes its own quarter with a self-contained RFC 1321 implementation.
+Hart 0 checks <code>md5("abc")</code>, times a single-threaded reference, then
+re-hashes every quarter and requires bit-identical digests.</p>
+<pre><code>MD5 4-hart: NBUF=16384 bytes, 4096 bytes/hart
+vector md5("abc") = 900150983cd24fb0d6963f7d28e17f72: OK
+single-hart : cycles=602022 digest=07cd50ca9f32c58dbbc564e26d4cfbc9
+<span class="hart0">hart0 slice 0-4095: cycles=152552 digest=48cb6233f3e5f7c5f0ff30a6fe7168f7 match</span>
+<span class="hart1">hart1 slice 4096-8191: cycles=152552 digest=095ec3ef5232b377076fc798a16653d0 match</span>
+<span class="hart2">hart2 slice 8192-12287: cycles=152552 digest=1b881ca780870e2725ea7f41dab9dd30 match</span>
+<span class="hart3">hart3 slice 12288-16383: cycles=152552 digest=e3429cc6b28dac7102c4ad10aa83ad93 match</span>
+parallel  : worst-hart cycles=152552
+speedup (single/worst) = 3.946
+<span class="pass">PASS: 4-hart MD5 OK</span></code></pre>
+
+<h2>Demo 6 — parallel SHA-256 (16 KiB, 4 KiB/hart)</h2>
+<p>Same structure with a self-contained FIPS 180-4 implementation. All digests
+cross-checked against Python <code>hashlib</code>.</p>
+<pre><code>SHA-256 4-hart: NBUF=16384 bytes, 4096 bytes/hart
+vector sha256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad: OK
+single-hart : cycles=1323471 digest=ca57c315ae72eaa3372d85cccec38ea19ec5276fecc9fb467bedbe3cb92172a4
+<span class="hart0">hart0 slice 0-4095: cycles=335057 digest=42d2ff15471fc822b79f63a01d7168754fadc4571be8e9200ed1aaab64156af6 match</span>
+<span class="hart1">hart1 slice 4096-8191: cycles=335057 digest=a2c64ce0b5298759cfee63949302e8d35c8c9053f5455da2aecca73c3cb23a8d match</span>
+<span class="hart2">hart2 slice 8192-12287: cycles=335057 digest=aa13b01b0495435e5506c399014a632d76e05b8303baf375052ae315c8781735 match</span>
+<span class="hart3">hart3 slice 12288-16383: cycles=335057 digest=ae7783d6c2ceb17e0e6785a63c1515d2549251cc4daed109120e47733f0b34ea match</span>
+parallel  : worst-hart cycles=335057
+speedup (single/worst) = 3.949
+<span class="pass">PASS: 4-hart SHA-256 OK</span></code></pre>
 
 <h2>Why this proves independence</h2>
 <ul>

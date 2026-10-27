@@ -18,7 +18,7 @@ CFLAGS_BARE := -march=$(ARCH) -mabi=$(ABI) -O2 -Wall -Wextra -nostdlib -static -
 
 BUILD := build
 
-all: pk bare hello matmul reduce usermode
+all: pk bare hello matmul reduce usermode hashes
 
 pk: $(BUILD)/01-hello-single
 
@@ -29,6 +29,12 @@ usermode: $(BUILD)/05-four-harts-user-mode
 hello: $(BUILD)/03-hello-each-hart
 
 matmul: $(BUILD)/04-matmul-fp
+
+hashes: $(BUILD)/06-md5-parallel $(BUILD)/07-sha256-parallel
+
+md5: $(BUILD)/06-md5-parallel
+
+sha256: $(BUILD)/07-sha256-parallel
 
 reduce: $(BUILD)/05-reduce-display
 
@@ -45,6 +51,17 @@ $(BUILD)/04-matmul-fp: 04-matmul-fp.c link.ld
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS_FPBARE) -T link.ld -o $@ $<
 	@echo "built $@ with $(CC)"
+
+$(BUILD)/06-md5-parallel: 06-md5-parallel.c link.ld
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS_BARE) -T link.ld -o $@ $<
+	@echo "built $@ with $(CC)"
+
+$(BUILD)/07-sha256-parallel: 07-sha256-parallel.c link.ld
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS_BARE) -T link.ld -o $@ $<
+	@echo "built $@ with $(CC)"
+
 $(BUILD)/02-four-harts-independent: 02-four-harts-independent.c link.ld
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS_BARE) -T link.ld -o $@ $<

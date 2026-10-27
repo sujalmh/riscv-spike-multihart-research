@@ -10,7 +10,7 @@
 
 ## Implementation
 
-Four C programs in `lab/`, all built with `make all`:
+Seven C programs in `lab/`, all built with `make all`:
 
 | Program | Mode | What it does |
 |---|---|---|
@@ -18,6 +18,10 @@ Four C programs in `lab/`, all built with `make all`:
 | `02-four-harts-independent.c` | Bare metal (`-nostdlib`, custom `link.ld`, DRAM base `0x80000000`) | Each hart branches on `csrr mhartid` to its own workload: hart0 sum 1..100, hart1 10!, hart2 fib(20), hart3 primes<=50. Private stacks (`0x80020000 + hartid*4K`), one shared mailbox slot per hart, hart0 collects, prints via UART MMIO (`0x10000000`), exits via HTIF `tohost=1` |
 | `03-hello-each-hart.c` | Bare metal | Each hart prints its own hello line in hartid order (shared `turn` flag), hart3 signals pass |
 | `04-matmul-fp.c` | Bare metal, `-march=rv64imafdc_zicsr_zifencei -mabi=lp64d` | N=64 double DGEMM. Hart0 times a single-threaded reference; sense-reversing `amoadd` barrier; each hart computes 16 rows timed by `cycle` CSR; hart0 reports worst-hart cycles, speedup, checksums. `_start` sets `mstatus.FS` |
+| `05-four-harts-user-mode.c` | Bare metal, M-mode setup + U-mode work | Each hart drops to U-mode via `mret` (PMP window); U-mode computes, M-mode serves print/park/exit ecalls; M-mode-only CSR probe from U-mode traps as proof |
+| `05-reduce-display.c` | Bare metal | Workers sum 100-element slices; hart 0 reduces (total + max) and displays |
+| `06-md5-parallel.c` | Bare metal, integer only | Parallel MD5 (RFC 1321, self-contained): `md5("abc")` vector check, single-threaded 16 KiB reference, then each hart hashes its own 4 KiB quarter timed by `cycle`; hart 0 re-hashes each quarter and requires bit-identical digests |
+| `07-sha256-parallel.c` | Bare metal, integer only | Parallel SHA-256 (FIPS 180-4, self-contained): same structure as MD5 — vector check, reference, 4 KiB quarters per hart, re-hash verification |
 
 Reproduce:
 
@@ -29,6 +33,9 @@ spike -p4 pk build/01-hello-single
 spike -p4 build/02-four-harts-independent
 spike -p4 build/03-hello-each-hart
 spike -p4 --isa=rv64imafdc_zicsr_zifencei_zicntr build/04-matmul-fp
+spike -p4 build/05-four-harts-user-mode
+spike -p4 build/06-md5-parallel
+spike -p4 build/07-sha256-parallel
 ```
 
 ## Results
@@ -76,6 +83,45 @@ speedup (single/worst) = 3.999
 FLOP per cycle (parallel) = 1.117
 PASS: checksums match, 4-hart FP matmul OK
 ```
+
+`spike -p4 build/06-md5-parallel` (exit 0). Measured on Spike
+(`riscv-unknown-elf-gcc 15.3.0`, WSL/kali — cycle counts are
+toolchain-dependent; digests are deterministic and must match exactly).
+Cross-checked against Python `hashlib`:
+
+```
+MD5 4-hart: NBUF=16384 bytes, 4096 bytes/hart
+vector md5("abc") = 900150983cd24fb0d6963f7d28e17f72: OK
+single-hart : cycles=602022 digest=07cd50ca9f32c58dbbc564e26d4cfbc9
+hart0 slice 0-4095: cycles=152552 digest=48cb6233f3e5f7c5f0ff30a6fe7168f7 match
+hart1 slice 4096-8191: cycles=152552 digest=095ec3ef5232b377076fc798a16653d0 match
+hart2 slice 8192-12287: cycles=152552 digest=1b881ca780870e2725ea7f41dab9dd30 match
+hart3 slice 12288-16383: cycles=152552 digest=e3429cc6b28dac7102c4ad10aa83ad93 match
+parallel  : worst-hart cycles=152552
+speedup (single/worst) = 3.946 (257 blocks single vs 65 per hart — padding
+  adds one length block per message, so not exactly 4x)
+bytes per cycle (parallel) = 0.107
+PASS: 4-hart MD5 OK
+```
+Output is bit-identical across runs (deterministic simulator).
+
+`spike -p4 build/07-sha256-parallel` (exit 0). Same notes as MD5
+(cycles toolchain-dependent, digests exact):
+
+```
+SHA-256 4-hart: NBUF=16384 bytes, 4096 bytes/hart
+vector sha256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad: OK
+single-hart : cycles=1323471 digest=ca57c315ae72eaa3372d85cccec38ea19ec5276fecc9fb467bedbe3cb92172a4
+hart0 slice 0-4095: cycles=335057 digest=42d2ff15471fc822b79f63a01d7168754fadc4571be8e9200ed1aaab64156af6 match
+hart1 slice 4096-8191: cycles=335057 digest=a2c64ce0b5298759cfee63949302e8d35c8c9053f5455da2aecca73c3cb23a8d match
+hart2 slice 8192-12287: cycles=335057 digest=aa13b01b0495435e5506c399014a632d76e05b8303baf375052ae315c8781735 match
+hart3 slice 12288-16383: cycles=335057 digest=ae7783d6c2ceb17e0e6785a63c1515d2549251cc4daed109120e47733f0b34ea match
+parallel  : worst-hart cycles=335057
+speedup (single/worst) = 3.949
+bytes per cycle (parallel) = 0.048
+PASS: 4-hart SHA-256 OK
+```
+Output is bit-identical across runs (deterministic simulator).
 
 Supporting evidence:
 

@@ -6,7 +6,7 @@
   modifications implementing plan §16–19 Steps 2–7. Full in-tree `make -j`
   passes; stock `spike` runs 02/03/04 with reference-identical output;
   `--log-commits` smoke-tested OK. Nested `git diff` saved at
-  `standalone-hart/patches/standalone-hart.patch` (14 files, +297/−172).
+  `patches/standalone-hart.patch` (14 files, +297/−172).
   **Re-apply with:** `git -C third_party/riscv-isa-sim apply
   ../standalone-hart/patches/standalone-hart.patch` on a fresh @`0bff121`
   checkout (note: patch was taken with `git diff`, paths are `riscv/...`;
@@ -43,15 +43,15 @@ Nothing outer needs fesvr headers anymore (`processor.h` dropped its
 cd standalone-hart && make clean && make check
 ```
 
-`make check` must print SELFTEST PASS + `CHECK PASS: 02 + 03 + 04`, with
-02/03 output byte-identical to `4-hart-implementation/*results.md`
+`make check` must print SELFTEST PASS + `CHECK PASS: 02 + 03 + 04 + 05 + 06 + 07`, with
+02/03 output byte-identical to `../docs/results.md`
 (04: cycles 1876637/469180, speedup 3.999).
 
 ## Then finish
 
-1. Re-verify stock `third_party/.../build/spike -p4` on the three lab ELFs.
+1. Re-verify stock `third_party/.../build/spike -p4` on the lab ELFs.
 2. Regenerate the patch (`git -C third_party/riscv-isa-sim diff >
-   standalone-hart/patches/standalone-hart.patch`).
+   standalone-hart/patches/standalone-hart.patch` from the repo root).
 3. Update `standalone-hart/README.md` status + this file (or delete it),
    and mark `STANDALONE-HART-PROMPT.md` complete.
 
@@ -61,8 +61,7 @@ cd standalone-hart && make clean && make check
   `dtc` 1.6.1; `toolbin/as`, `toolbin/ld` symlinks for the GCC-10 driver).
 - Boost dev libs: `$HOME/riscv-env/boost/usr/lib/x86_64-linux-gnu`
   (export `LD_LIBRARY_PATH` + `LDFLAGS=-L...` + `--with-boost-libdir=...`).
-- Lab ELFs: `4-hart-implementation/lab/build/` (git-ignored; rebuild with
-  `make ARCH=rv64imac ARCH_FP=rv64imafdc bare hello matmul` under the
-  cross `PATH`).
+- Lab ELFs: `lab/build/` (git-ignored; rebuild with `cd lab && make all`
+  under the cross `PATH`).
 - Known quirk: `third_party/.../build` `make install` fails on softfloat
   headers — copy `spike`/`spike-dasm`/`spike-log-parser`/`elf2hex` manually.

@@ -3,13 +3,12 @@
 #   make check      — selftest + run 02/03/04 lab ELFs (must exist; see below)
 #   make clean
 #
-# Lab ELFs: cd ../4-hart-implementation/lab && make ARCH=rv64imac
-#   ARCH_FP=rv64imafdc bare hello matmul reduce   (needs riscv gcc on PATH)
+# Lab ELFs: cd ../lab && make all   (needs riscv gcc on PATH)
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 SPIKE := $(ROOT)/third_party/riscv-isa-sim
 SBLD := $(SPIKE)/build
 BOOSTLIB := $(HOME)/riscv-env/boost/usr/lib/x86_64-linux-gnu
-LAB := $(ROOT)/4-hart-implementation/lab
+LAB := $(ROOT)/lab
 
 CXX := g++
 CXXFLAGS := -std=gnu++20 -O2 -Wall -Wextra -I. \
@@ -38,7 +37,9 @@ check: $(BUILD)/driver
 	./$(BUILD)/driver $(LAB)/build/03-hello-each-hart | tee $(BUILD)/out03.txt | grep -q "all harts said hello: PASS"
 	./$(BUILD)/driver $(LAB)/build/04-matmul-fp | tee $(BUILD)/out04.txt | grep -q "PASS: checksums match"
 	./$(BUILD)/driver $(LAB)/build/05-reduce-display | tee $(BUILD)/out05.txt | grep -q "PASS: hart0 processed and displayed all results"
-	@echo "CHECK PASS: 02 + 03 + 04 + 05"
+	./$(BUILD)/driver $(LAB)/build/06-md5-parallel | tee $(BUILD)/out06.txt | grep -q "PASS: 4-hart MD5 OK"
+	./$(BUILD)/driver $(LAB)/build/07-sha256-parallel | tee $(BUILD)/out07.txt | grep -q "PASS: 4-hart SHA-256 OK"
+	@echo "CHECK PASS: 02 + 03 + 04 + 05 + 06 + 07"
 
 clean:
 	rm -rf $(BUILD)

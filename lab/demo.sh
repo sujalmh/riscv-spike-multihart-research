@@ -1,5 +1,5 @@
 #!/bin/bash
-# demo.sh — present the 4-hart lab: 5 experiments, 6 runs, in narrative order.
+# demo.sh — present the 4-hart lab: 7 experiments, 8 runs, in narrative order.
 #
 # Usage:
 #   ./demo.sh           run straight through
@@ -11,6 +11,8 @@
 # Experiment 3 (all harts print, ordered by a turn flag, no locks)
 # Experiment 4 (one matrix job shared by 4 harts behind barriers)
 # Experiment 5 (finale: the same work done in U-mode, privilege proven)
+# Experiment 6 (parallel MD5: each hart hashes its own 4 KiB quarter)
+# Experiment 7 (parallel SHA-256: each hart hashes its own 4 KiB quarter)
 set -u
 
 PAUSE=0
@@ -70,6 +72,12 @@ run "Exp 4: one matrix job shared by 4 harts behind barriers" \
 
 run "Exp 5: FINALE — same work in U-mode, privilege proven (mcause 8/2)" \
   spike -p4 build/05-four-harts-user-mode
+
+run "Exp 6: parallel MD5, each hart hashes its own 4 KiB quarter" \
+  spike -p4 build/06-md5-parallel
+
+run "Exp 7: parallel SHA-256, each hart hashes its own 4 KiB quarter" \
+  spike -p4 build/07-sha256-parallel
 
 echo "================================================================"
 echo " Demo complete: $PASS passed, $FAIL failed."

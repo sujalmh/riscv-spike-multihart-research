@@ -1,7 +1,7 @@
 # standalone-hart — Step 1: Harts outside sim_t
 
 Step 1 of the standalone-Hart plan
-(`../hart-research/spike/spike-hart-architecture-and-standalone-plan.md` §16–19).
+(`../research/spike/spike-hart-architecture-and-standalone-plan.md` §16–19).
 `processor_t`/`state_t`/per-hart `mmu_t` run with **no `sim_t`**: the driver owns
 a `MinimalSim` (flat DRAM + UART MMIO behind `simif_t`) and steps N harts
 round-robin. Zero Spike source changes (nested tree is clean).
@@ -21,11 +21,11 @@ round-robin. Zero Spike source changes (nested tree is clean).
 
 Spike source must be at `../third_party/riscv-isa-sim` (v1.1.1-dev @`0bff121`),
 configured + built (`make -j` in its `build/` dir). Boost shared libs on
-`LD_LIBRARY_PATH` (see `4-hart-implementation` Linux notes).
+`LD_LIBRARY_PATH` (see `docs/` Linux notes).
 
 ```
-make check   # selftest + 02/03/04 lab ELFs, all must PASS
-./build/driver --harts=4 ../4-hart-implementation/lab/build/02-four-harts-independent
+make check   # selftest + 02/03/04/05/06/07 lab ELFs, all must PASS
+./build/driver --harts=4 ../lab/build/02-four-harts-independent
 ```
 
 Exit code follows the HTIF convention (`tohost>>1`; 0 = pass).
@@ -34,6 +34,7 @@ Exit code follows the HTIF convention (`tohost>>1`; 0 = pass).
 ## Status
 
 - 02, 03: output byte-identical to stock `spike -p4`.
+- 06, 07: digests cross-checked against Python `hashlib` (see file headers).
 - 04: checksums identical, speedup 3.999 (cycles 1876637/469180, same as the
   stock-Spike Linux run; +2 vs the macOS/GCC-16 reference from codegen).
 - Not yet done (Steps 2+): replace `simif_t*` inside `mmu_t`/`processor_t`
