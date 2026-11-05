@@ -1,41 +1,75 @@
-# standalone-hart — Step 1: Harts outside sim_t
+# standalone-hart — harts outside sim_t
 
-Step 1 of the standalone-Hart plan
+Implementation of the standalone-Hart plan
 (`../research/spike/spike-hart-architecture-and-standalone-plan.md` §16–19).
-`processor_t`/`state_t`/per-hart `mmu_t` run with **no `sim_t`**: the driver owns
-a `MinimalSim` (flat DRAM + UART MMIO behind `simif_t`) and steps N harts
-round-robin. Zero Spike source changes (nested tree is clean).
+The driver constructs `processor_t` harts from `HartConfig` plus
+`PhysBusIf`/`IrqIf`/`DebugIf`; no `sim_t` owns the harts. `MinimalBus`
+provides flat DRAM and the UART byte port, and `SimIfAdapter` keeps a
+`simif_t`-backed path for the adapter self-test.
 
 ## Files
 
-| File | What it is |
+| File | Role |
 |---|---|
-| `hart_if.h` | Future narrow seam: `PhysBusIf` / `IrqIf` / `DebugIf` / `LoggerIf` (Step 2+ target) |
-| `sim_if_adapter.h/.cc` | `SimIfAdapter : PhysBusIf` → `simif_t` forwarder (smoked by `--selftest`) |
-| `minimal_sim.h/.cc` | `MinimalSim : simif_t` — DRAM, UART TX at `0x10000000`, empty hart map, `get_symbol` → null |
-| `elf_loader.h/.cc` | Minimal ELF64 loader (PT_LOAD by `p_vaddr`, bss zero-fill, `tohost` symbol lookup) |
-| `driver.cc` | Builds cfg + sim + N `processor_t`, loads ELF, sets `pc` = entry, steps to `tohost` |
+| `sim_if_adapter.h/.cc` | `PhysBusIf` forwarder to `simif_t` (adapter self-test) |
+| `minimal_bus.h/.cc` | `PhysBusIf` + `IrqIf` + `DebugIf`: flat DRAM, UART, TLB shootdown fan-out |
+| `elf_loader.h/.cc` | ELF64 loader: `PT_LOAD`, BSS zero-fill, `tohost` lookup |
+| `driver.cc` | Builds N harts, loads the ELF, steps round-robin, exits on `tohost` |
+| `patches/standalone-hart.patch` | Spike-side changes for the standalone Hart API |
 | `Makefile` | `make`, `make selftest`, `make check`, `make clean` |
 
-## Build / run
+## Requirements
 
-Spike source must be at `../third_party/riscv-isa-sim` (v1.1.1-dev @`0bff121`),
-configured + built (`make -j` in its `build/` dir). Boost shared libs on
-`LD_LIBRARY_PATH` (see `docs/` Linux notes).
+- Spike source at `../third_party/riscv-isa-sim` (v1.1.1-dev @`0bff121`),
+  configured and built, with `patches/standalone-hart.patch` applied.
+- Boost system and regex shared libraries. The Makefile assumes the lab
+  environment at `$HOME/riscv-env`; adjust `SPIKE` and `BOOSTLIB` as needed.
+- Lab ELFs in `../lab/build` (rebuild with `cd ../lab && make all`).
 
-```
-make check   # selftest + 02/03/04/05/06/07 lab ELFs, all must PASS
+## Build and run
+
+```sh
+cd standalone-hart
+make
+make selftest
+make check
 ./build/driver --harts=4 ../lab/build/02-four-harts-independent
 ```
 
-Exit code follows the HTIF convention (`tohost>>1`; 0 = pass).
-`make check` output lands in `build/out{02,03,04}.txt` (git-ignored).
+`make check` covers lab programs 02–07 and must end with
+`CHECK PASS: 02 + 03 + 04 + 05 + 06 + 07`. The driver exit code follows the
+HTIF convention (`tohost >> 1`; 0 = pass).
+
+## Patch
+
+The patch is applied from the Spike source root:
+
+```sh
+cd third_party/riscv-isa-sim
+git apply ../../standalone-hart/patches/standalone-hart.patch
+```
+
+It changes 14 files (+297/−172): adds `riscv/hart_if.h`, moves `mmu_t` to
+`PhysBusIf`, changes `processor_t` to take `HartConfig` and the IRQ/debug/logger
+interfaces, removes `sim`/`cfg`/`FILE*` coupling, and updates `sim_t`,
+CLINT/PLIC, the debug module, and the log parser for the new API.
 
 ## Status
 
-- 02, 03: output byte-identical to stock `spike -p4`.
-- 06, 07: digests cross-checked against Python `hashlib` (see file headers).
-- 04: checksums identical, speedup 3.999 (cycles 1876637/469180, same as the
-  stock-Spike Linux run; +2 vs the macOS/GCC-16 reference from codegen).
-- Not yet done (Steps 2+): replace `simif_t*` inside `mmu_t`/`processor_t`
-  with `PhysBusIf`, value-type `HartConfig`, owned extensions.
+- Spike-side Steps 2–7 are implemented by the patch; the in-tree build and
+  stock `spike` regression were recorded before the outer driver migration.
+- The driver now uses `HartConfig`/`PhysBusIf`; the old `fesvr` include that
+  caused the `SYS_futex` build failure has been removed.
+- Re-run `make check` after rebuilding the patched Spike tree. Expected lab
+  output is recorded in `../docs/results.md`.
+- No upstream Spike changes are proposed here; the standalone boundary is a
+  local patch series.
+
+## Environment notes
+
+- Toolchain used for the lab ELFs: `$HOME/riscv-env`
+  (`riscv64-unknown-elf-gcc` 10.2.0, `dtc` 1.6.1).
+- Boost development libraries:
+  `$HOME/riscv-env/boost/usr/lib/x86_64-linux-gnu`.
+- Spike `make install` can fail on softfloat headers; copying `spike`,
+  `spike-dasm`, `spike-log-parser`, and `elf2hex` manually is sufficient.

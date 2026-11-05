@@ -25,11 +25,12 @@ cd lab && make all && ./demo.sh        # 8 runs, all must end in PASS
 
 Details + measured outputs: [`docs/results.md`](docs/results.md).
 Full write-up: [`docs/4-hart-lab.md`](docs/4-hart-lab.md) (brief: [`docs/4-hart-lab-brief.md`](docs/4-hart-lab-brief.md)).
+MD5/SHA-256 one-page report: [`docs/md5-sha256-report.md`](docs/md5-sha256-report.md) (PDF: [`docs/md5-sha256-report.pdf`](docs/md5-sha256-report.pdf)).
 
 ## Layout
 
 ```text
-lab/                  # THE HIGHLIGHT: 7 C programs + Makefile + link.ld + demo.sh
+lab/                  # THE HIGHLIGHT: 8 C programs (7 experiments) + Makefile + link.ld + demo.sh
 scripts/              # reproducible Spike / riscv-pk builds
 docs/                 # lab write-up, results, verbatim lab log
 demo/                 # standalone-driver demo page + runner
@@ -40,7 +41,7 @@ standalone-hart/      # follow-up track: harts running outside sim_t
 - `research/` is background reading — start with
   `research/spike/spike-hart-architecture-overview.md`.
 - `standalone-hart/` replays the lab ELFs through a driver that owns the
-  harts directly (see its README + `HANDOFF-standalone-hart.md`).
+  harts directly (see its README).
 
 ## Notes
 

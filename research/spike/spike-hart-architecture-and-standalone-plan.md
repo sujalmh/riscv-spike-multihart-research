@@ -4,7 +4,6 @@
 > Repository analyzed: `riscv-software-src/riscv-isa-sim` @ `1e05dda` (`VERSION 1.1.1-dev`).
 > Implementation citations re-verified line-by-line against `1e05dda` (15 Sep 2026).
 > Analysis method: source-level tracing of constructors, ownership (`new`/`delete`), references, and per-instruction call paths. No assumption that `processor_t` is the Hart boundary.
-> Prior scratch notes: `whiteboard.md` in this folder.
 > Evidence notation: **[V]** verified in this repo version (`file:line` given) · **[S]** RISC-V specification fact · **[I]** architectural interpretation.
 
 ---

@@ -10,7 +10,7 @@
 
 ## Implementation
 
-Seven C programs in `lab/`, all built with `make all`:
+Eight C programs in `lab/`, all built with `make all`:
 
 | Program | Mode | What it does |
 |---|---|---|
